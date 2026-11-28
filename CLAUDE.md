@@ -28,3 +28,7 @@ The requirements live in a Google Sheet PRD (link in `README.md`). Refer to requ
 
 - `index.html`: the dashboard scene.
 - `stats.html`: raw data / debug view of all inputs (`D1`). Useful for checking values while building visuals.
+
+# SF Sky Dashboard
+- Requirements and priorities: @docs/sf-sky-requirements.csv
+- Sky gradient approach (sun altitude keyframes, OKLCH blending, cloud modifiers): @docs/sky-gradient.md
