@@ -11,6 +11,7 @@
   <style>
     :root {
       --bg: #f4f6f9; --text: #1b2330; --muted: #637083; --accent: #2f6fdb;
+      --preview: #d97706;   /* debug preview: badge and scene outline */
       --footer-bg: #1b2330; --footer-text: #e6ebf2; --footer-muted: #93a0b3;
     }
     @media (prefers-color-scheme: dark) {
@@ -39,10 +40,15 @@
       /* White text over the sky, as in the Figma sketches */
       color: #fff;
       /* Sketch fills the scene; anchored to the bottom so the skyline is never cropped.
-         --sky-gradient is set from the sun's altitude by the script below (PRD S1). */
-      background:
-        url("assets/skyline_rough_sketch.png") center bottom / cover no-repeat,
-        var(--sky-gradient, linear-gradient(to bottom, #71a9dc, #afceeb 50%, #deeaf6));
+         The script below replaces these layers with the sky for the sun's position (PRD S1):
+         the skyline, each keyframe's light and glow layers, then the base gradient. The single
+         size/position/repeat values apply to every layer; gradients simply fill the scene. */
+      background-image:
+        url("assets/skyline_rough_sketch.png"),
+        linear-gradient(to bottom, #71a9dc, #afceeb 50%, #deeaf6);
+      background-size: cover;
+      background-position: center bottom;
+      background-repeat: no-repeat;
     }
     .time { font-size: clamp(3rem, 12vw, 7rem); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
     .date { font-size: clamp(1rem, 3vw, 1.5rem); color: rgba(255, 255, 255, 0.85); margin-top: 12px; }
@@ -79,11 +85,13 @@
       backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
       font-size: 0.85rem; display: grid; gap: 10px;
     }
+    /* Outline the scene while previewing a time (drawn inside the edges, over the sky) */
+    .scene.previewing { box-shadow: inset 0 0 0 4px var(--preview); }
     .debug[hidden] { display: none; }
     .debug .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .debug .sim-time { font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
     .debug .badge { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; background: #2f6fdb; }
-    .debug .badge.preview { background: #d97706; }
+    .debug .badge.preview { background: var(--preview); }
     .debug input[type="range"] { width: 100%; accent-color: #7aa7ff; }
     .debug .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
     .debug button {
@@ -100,8 +108,6 @@
     .debug .events .when { color: #93a0b3; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .debug .events button.active { background: #2f6fdb; border-color: #2f6fdb; }
     .debug .events button.active .when { color: #e6ebf2; }
-    .debug .readout { color: #93a0b3; font-variant-numeric: tabular-nums; line-height: 1.5; }
-    .debug .swatch { height: 10px; border-radius: 4px; }
   </style>
   <link rel="stylesheet" href="nav.css" />
 </head>
@@ -119,7 +125,7 @@
     <p>Footer text</p>
   </footer>
 
-  <button class="debug-toggle" id="debugToggle" aria-expanded="false" aria-controls="debug">Sky debug</button>
+  <button class="debug-toggle" id="debugToggle" aria-expanded="false" aria-controls="debug">Debug</button>
   <section class="debug" id="debug" hidden aria-label="Sky debug panel">
     <div class="row">
       <span class="sim-time" id="dbgTime">—</span>
@@ -128,33 +134,101 @@
     <input type="range" id="dbgSlider" min="0" max="1439" step="1" aria-label="Time of day" />
     <div class="events" id="dbgEvents"></div>
     <div class="buttons">
+      <button id="dbgPlay" aria-pressed="false">▶ Play day</button>
       <button id="dbgLive">Back to live</button>
     </div>
-    <div class="swatch" id="dbgSwatch"></div>
-    <div class="readout" id="dbgReadout"></div>
   </section>
 
 <script>
   const LAT = 37.7749, LON = -122.4194, TZ = "America/Los_Angeles";
   const DEG = 180 / Math.PI;
 
-  // ---------- Sky keyframes, from the Figma "Sky Palette" sketches ----------
-  // Each keyframe is a top-to-bottom gradient tied to a sun altitude (degrees).
-  // Sunrise reuses the sunset colors for now.
-  const SKY_KEYFRAMES = [
-    { name: "Night",  alt: -12, stops: [[0, "#042746"], [0.5, "#0b1a52"], [1, "#07246d"]] },
-    { name: "Sunset", alt: 0,   stops: [[0, "#02274b"], [0.46154, "#2c6086"], [0.70192, "#848391"], [0.90385, "#fa9446"], [1, "#d15511"]] },
-    { name: "Day",    alt: 10,  stops: [[0, "#71a9dc"], [0.5, "#afceeb"], [1, "#deeaf6"]] }
+  // ---------- Sky keyframes, from the Figma "Sky Palette Keyframes" section ----------
+  // Each keyframe has a top-to-bottom base gradient (`stops`, blended between keyframes in OKLab)
+  // and optional `layers` painted over it, listed bottom to top as in Figma. Layers fade in and out
+  // with their keyframe's weight. Layer stops are [r, g, b, alpha, position %]; radial sizes and
+  // centers are % of the scene.
+  //   linear: a straight gradient; dir is a CSS direction ("to right" = east to west).
+  //   radial: an ellipse with radii rx, ry centered at x, y.
+  //   blend: CSS blend mode against the layers below ("normal" or "color").
+  const KF = {
+    midnight: { name: "Midnight",
+      stops: [[0, "#04121f"], [0.5, "#040c27"], [1, "#07246d"]] },
+
+    // Morning frames (Figma frames for Friday, December 4 2026). The east is on the left, so the
+    // light and glows sit on the left.
+    nauticalDawn: { name: "Nautical dawn",
+      stops: [[0, "#1b2f5a"], [0.39904, "#354d70"], [0.63942, "#4b6280"], [0.76, "#60738b"], [0.9, "#737d8d"], [1, "#89838a"]],
+      layers: [
+        { type: "linear", dir: "to right", blend: "normal",   // "Cool light from the left"
+          stops: [[143, 175, 222, 0.48, 0], [134, 172, 223, 0.34, 34], [114, 153, 204, 0.15, 68], [114, 153, 204, 0, 100]] },
+        { type: "radial", rx: 146.42, ry: 51.994, x: -7.031, y: 109.384, blend: "normal",   // "Peach horizon glow"
+          stops: [[242, 106, 67, 1, 0], [250, 137, 84, 0.99, 17.6], [253, 177, 125, 0.95, 29.92], [241, 199, 166, 0.83, 42.24], [219, 213, 202, 0.67, 51.92], [193, 211, 224, 0.49, 61.6], [185, 205, 223, 0.36, 66.88], [178, 200, 221, 0.25, 72.16], [171, 195, 220, 0.162, 77.44], [166, 191, 219, 0.095, 82.72], [162, 188, 219, 0.049, 88], [159, 186, 218, 0.019, 93.28], [158, 185, 218, 0.01, 97.24], [158, 185, 218, 0, 100]] }
+      ] },
+    civilDawn: { name: "Civil dawn",
+      stops: [[0, "#405172"], [0.28846, "#5e7187"], [0.51442, "#758a9f"], [0.7, "#8c9fac"], [0.87, "#a5b2b7"], [1, "#b4bbb8"]],
+      layers: [
+        { type: "linear", dir: "to right", blend: "normal",   // "Pale light from the left"
+          stops: [[185, 192, 206, 0.56, 0], [176, 185, 201, 0.4, 25], [165, 180, 197, 0.22, 52], [148, 169, 190, 0.07, 78], [148, 169, 190, 0, 100]] },
+        { type: "radial", rx: 111.055, ry: 72.515, x: 1.736, y: 114.629, blend: "normal",   // "Golden horizon glow"
+          stops: [[255, 148, 67, 1, 0], [255, 186, 108, 0.99, 22], [255, 216, 143, 0.94, 34], [250, 225, 171, 0.83, 46], [240, 225, 186, 0.67, 56], [229, 219, 189, 0.47, 66], [220, 217, 205, 0.29, 76], [211, 213, 208, 0.13, 86], [202, 211, 212, 0.045, 93], [202, 211, 212, 0.006, 98], [202, 211, 212, 0, 100]] }
+      ] },
+    sunrise: { name: "Sunrise",
+      stops: [[0, "#6188b4"], [0.25, "#6993b3"], [0.49, "#789fbb"], [0.7, "#8cadbf"], [0.77404, "#9ab4c0"], [1, "#b5c2c2"]],
+      layers: [
+        { type: "linear", dir: "to right", blend: "normal",   // "Cool light from the left"
+          stops: [[187, 210, 220, 0.59, 0], [174, 201, 214, 0.43, 20.946], [154, 182, 198, 0.22, 44.498], [146, 168, 194, 0.065, 69.052], [146, 168, 194, 0, 100]] },
+        { type: "radial", rx: 124.661, ry: 74.304, x: 3.848, y: 121.607, blend: "normal",   // "Pale gold and peach glow"
+          stops: [[255, 176, 119, 1, 0], [245, 201, 134, 0.99, 11.539], [242, 222, 178, 0.98, 25], [246, 231, 181, 0.96, 35.9], [247, 236, 205, 0.88, 45.134], [241, 235, 212, 0.73, 55.272], [225, 230, 220, 0.51, 63.584], [210, 223, 221, 0.29, 69.558], [204, 218, 221, 0.115, 79.015], [203, 216, 220, 0.025, 89.41], [203, 216, 220, 0, 100]] },
+        { type: "radial", rx: 138.918, ry: 82.802, x: 3.096, y: 106.593, blend: "normal",   // "Pale gold and peach glow" (upper)
+          stops: [[255, 176, 119, 1, 0], [245, 201, 134, 0.99, 11.539], [242, 222, 178, 0.98, 25], [246, 231, 181, 0.96, 35.9], [247, 236, 205, 0.88, 50.475], [241, 235, 212, 0.73, 59.615], [225, 230, 220, 0.51, 72.115], [210, 223, 221, 0.29, 81.731], [204, 218, 221, 0.115, 89.423], [203, 216, 220, 0.025, 95], [203, 216, 220, 0, 100]] }
+      ] },
+
+    goldenHour: { name: "Golden hour",
+      stops: [[0, "#79aede"], [0.52404, "#cddeef"], [0.75481, "#e5dcd7"], [0.92308, "#f8dfb1"], [1, "#ffc98b"]] },
+    noon: { name: "Noon",
+      stops: [[0, "#71a9dc"], [0.5, "#afceeb"], [1, "#deeaf6"]] }
+  };
+
+  // The evening keyframes are the morning ones flipped left to right, so the light and glows sit
+  // on the west (right), where the sun sets. The base gradients run top to bottom and stay as they are.
+  function mirrored(kf, name) {
+    return { ...kf, name, layers: kf.layers.map(l => l.type === "radial"
+      ? { ...l, x: +(100 - l.x).toFixed(3) }
+      : { ...l, dir: { "to right": "to left", "to left": "to right" }[l.dir] ?? l.dir }) };
+  }
+  KF.sunset = mirrored(KF.sunrise, "Sunset");
+  KF.civilDusk = mirrored(KF.civilDawn, "Civil dusk");
+  KF.nauticalDusk = mirrored(KF.nauticalDawn, "Nautical dusk");
+
+  // Keyframes by sun altitude (degrees), one list for each half of the day, at the sun events on
+  // the Figma frames: sunrise/sunset −0.833°, civil −6°, nautical −12°. Night begins and ends at
+  // astronomical twilight (−18°). Golden hour is where the sun was at the time on its Figma frame.
+  const SKY_MORNING = [
+    { alt: -18, kf: KF.midnight },
+    { alt: -12, kf: KF.nauticalDawn },
+    { alt: -6, kf: KF.civilDawn },
+    { alt: -0.833, kf: KF.sunrise },
+    { alt: 5, kf: KF.goldenHour },
+    { alt: 15, kf: KF.noon }
+  ];
+  const SKY_EVENING = [
+    { alt: -18, kf: KF.midnight },
+    { alt: -12, kf: KF.nauticalDusk },
+    { alt: -6, kf: KF.civilDusk },
+    { alt: -0.833, kf: KF.sunset },
+    { alt: 5, kf: KF.goldenHour },
+    { alt: 15, kf: KF.noon }
   ];
   // Every stop position used by any keyframe, so all keyframes can be sampled at the same points
-  const STOP_POSITIONS = [...new Set(SKY_KEYFRAMES.flatMap(k => k.stops.map(s => s[0])))].sort((a, b) => a - b);
+  const STOP_POSITIONS = [...new Set([0, 1, ...Object.values(KF).flatMap(k => k.stops.map(s => s[0]))])].sort((a, b) => a - b);
 
-  // ---------- Color helpers: sRGB <-> OKLCH ----------
+  // ---------- Color helpers: sRGB <-> OKLab ----------
   const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
   const toLinear = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   const toGamma = c => c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
 
-  function rgbToOklch([r, g, b]) {
+  function rgbToOklab([r, g, b]) {
     [r, g, b] = [r, g, b].map(toLinear);
     const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
     const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
@@ -162,11 +236,10 @@
     const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
     const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
     const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-    return [L, Math.hypot(A, B), Math.atan2(B, A) * DEG];
+    return [L, A, B];
   }
 
-  function oklchToRgb([L, C, H]) {
-    const A = C * Math.cos(H / DEG), B = C * Math.sin(H / DEG);
+  function oklabToRgb([L, A, B]) {
     const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
     const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
     const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
@@ -183,6 +256,7 @@
   // Color of a keyframe gradient at position p (0 = top, 1 = bottom), matching how CSS draws it (sRGB)
   function sampleKeyframe(kf, p) {
     const s = kf.stops;
+    if (p <= s[0][0]) return hexToRgb(s[0][1]);
     for (let i = 1; i < s.length; i++) {
       if (p <= s[i][0]) {
         const t = (p - s[i - 1][0]) / (s[i][0] - s[i - 1][0]);
@@ -193,29 +267,45 @@
     return hexToRgb(s[s.length - 1][1]);
   }
 
-  // Blend two sRGB colors in OKLCH, taking the shorter way around the hue circle
-  function mixOklch(rgbA, rgbB, t) {
-    const a = rgbToOklch(rgbA), b = rgbToOklch(rgbB);
-    let dh = b[2] - a[2];
-    if (dh > 180) dh -= 360;
-    if (dh < -180) dh += 360;
-    return oklchToRgb([mix(a[0], b[0], t), mix(a[1], b[1], t), a[2] + dh * t]);
+  // Blend two sRGB colors in a straight line through OKLab. Unlike OKLCH, this never swings around
+  // the hue wheel, so peach -> pale blue passes through warm whites instead of green or pink.
+  function mixOklab(rgbA, rgbB, t) {
+    const a = rgbToOklab(rgbA), b = rgbToOklab(rgbB);
+    return oklabToRgb(a.map((v, i) => mix(v, b[i], t)));
   }
 
   // Sun altitude -> the two keyframes on either side and how far between them (smoothstep-eased)
-  function skyBlend(alt) {
-    const k = SKY_KEYFRAMES;
-    if (alt <= k[0].alt) return { from: k[0], to: k[0], t: 0 };
-    if (alt >= k[k.length - 1].alt) return { from: k[k.length - 1], to: k[k.length - 1], t: 0 };
-    const i = k.findIndex(kf => alt < kf.alt);
+  // The morning list is used while the sun is east of south (sunAzimuth < 0), the evening list after.
+  function skyBlend(alt, morning) {
+    const k = morning ? SKY_MORNING : SKY_EVENING;
+    if (alt <= k[0].alt) return { from: k[0].kf, to: k[0].kf, t: 0 };
+    if (alt >= k[k.length - 1].alt) return { from: k[k.length - 1].kf, to: k[k.length - 1].kf, t: 0 };
+    const i = k.findIndex(e => alt < e.alt);
     const raw = (alt - k[i - 1].alt) / (k[i].alt - k[i - 1].alt);
-    return { from: k[i - 1], to: k[i], t: raw * raw * (3 - 2 * raw) };
+    return { from: k[i - 1].kf, to: k[i].kf, t: raw * raw * (3 - 2 * raw) };
   }
 
-  function skyGradient(alt) {
-    const { from, to, t } = skyBlend(alt);
+  // One keyframe layer as a CSS gradient, its alpha scaled by the keyframe's weight (0–1)
+  function layerCss(layer, weight) {
+    const stops = layer.stops.map(([r, g, b, a, pos]) => `rgb(${r} ${g} ${b} / ${(a * weight).toFixed(3)}) ${pos}%`).join(", ");
+    return layer.type === "radial"
+      ? `radial-gradient(${layer.rx}% ${layer.ry}% at ${layer.x}% ${layer.y}%, ${stops})`
+      : `linear-gradient(${layer.dir}, ${stops})`;
+  }
+
+  // The overlay layers for a blend, top first (CSS order), each with its blend mode
+  function skyLayers({ from, to, t }) {
+    const out = [];
+    for (const [kf, weight] of [[from, 1 - t], [to, t]]) {
+      if (weight < 0.001 || !kf.layers) continue;
+      for (const layer of kf.layers) out.unshift({ css: layerCss(layer, weight), blend: layer.blend });
+    }
+    return out;
+  }
+
+  function skyGradient({ from, to, t }) {
     const stops = STOP_POSITIONS.map(p =>
-      `${rgbToCss(mixOklch(sampleKeyframe(from, p), sampleKeyframe(to, p), t))} ${(p * 100).toFixed(2)}%`);
+      `${rgbToCss(mixOklab(sampleKeyframe(from, p), sampleKeyframe(to, p), t))} ${(p * 100).toFixed(2)}%`);
     return `linear-gradient(to bottom, ${stops.join(", ")})`;
   }
 
@@ -232,36 +322,46 @@
     const local = new Date(date.getTime() + tzOffsetMs(date));
     return local.getUTCHours() * 60 + local.getUTCMinutes();
   }
-  // The instant that is `minutes` after midnight today, San Francisco time
+  // The instant that is `minutes` (can be fractional) after midnight today, San Francisco time
   function sfTodayAt(minutes) {
     const now = new Date();
     const local = new Date(now.getTime() + tzOffsetMs(now));
-    const guess = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), 0, minutes);
+    const guess = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) + minutes * 60000;
     return new Date(guess - tzOffsetMs(new Date(guess)));
   }
   const fmtTime = d => d.toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
 
   // ---------- Sky state: the single object every visual reads from ----------
   // `override` is set by the debug panel; null means follow the real clock.
-  const skyState = { override: null, time: new Date(), sunAltitude: 0 };
+  // sunAzimuth is degrees from south, positive toward the west (SunCalc's convention).
+  const skyState = { override: null, time: new Date(), sunAltitude: 0, sunAzimuth: 0 };
 
   function updateSkyState() {
     skyState.time = skyState.override ?? new Date();
-    skyState.sunAltitude = SunCalc.getPosition(skyState.time, LAT, LON).altitude * DEG;
+    const pos = SunCalc.getPosition(skyState.time, LAT, LON);
+    skyState.sunAltitude = pos.altitude * DEG;
+    skyState.sunAzimuth = pos.azimuth * DEG;
   }
 
   // ---------- Render ----------
   const scene = document.querySelector(".scene");
+  const SKYLINE_ART = 'url("assets/skyline_rough_sketch.png")';
 
   function render() {
     updateSkyState();
     const t = skyState.time;
-    const gradient = skyGradient(skyState.sunAltitude);
-    scene.style.setProperty("--sky-gradient", gradient);
+    const blend = skyBlend(skyState.sunAltitude, skyState.sunAzimuth < 0);
+    const gradient = skyGradient(blend);
+    // Layers top to bottom: skyline art, the keyframes' overlay layers, then the base gradient
+    const layers = [{ css: SKYLINE_ART, blend: "normal" }, ...skyLayers(blend), { css: gradient, blend: "normal" }];
+    scene.style.backgroundImage = layers.map(l => l.css).join(", ");
+    scene.style.backgroundBlendMode = layers.map(l => l.blend).join(", ");
     document.getElementById("time").textContent = fmtTime(t);
     document.getElementById("date").textContent =
       t.toLocaleDateString("en-US", { timeZone: TZ, weekday: "long", month: "long", day: "numeric", year: "numeric" });
-    renderDebug(gradient);
+    // Orange outline while the scene shows a previewed time instead of the real clock
+    scene.classList.toggle("previewing", skyState.override !== null);
+    renderDebug();
   }
 
   // ---------- Debug panel ----------
@@ -269,10 +369,8 @@
   const toggle = document.getElementById("debugToggle");
   const slider = document.getElementById("dbgSlider");
 
-  function renderDebug(gradient) {
+  function renderDebug() {
     if (panel.hidden) return;
-    const { from, to, t } = skyBlend(skyState.sunAltitude);
-    const times = SunCalc.getTimes(skyState.time, LAT, LON);
     const live = skyState.override === null;
     document.getElementById("dbgTime").textContent = fmtTime(skyState.time);
     const badge = document.getElementById("dbgBadge");
@@ -282,11 +380,6 @@
     // Highlight the event button the preview is sitting on
     const shown = live ? null : String(skyState.time.getTime());
     panel.querySelectorAll("#dbgEvents button").forEach(b => b.classList.toggle("active", b.dataset.time === shown));
-    document.getElementById("dbgSwatch").style.background = gradient.replace("to bottom", "to right");
-    document.getElementById("dbgReadout").innerHTML =
-      `Sun altitude ${skyState.sunAltitude.toFixed(1)}°<br>` +
-      `Sky ${from === to ? from.name : `${from.name} → ${to.name} ${Math.round(t * 100)}%`}<br>` +
-      `Sunrise ${fmtTime(times.sunrise)} · Sunset ${fmtTime(times.sunset)}`;
   }
 
   function setOverride(date) {
@@ -321,15 +414,45 @@
 
   toggle.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
+    if (panel.hidden) setPlaying(false);
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     if (!panel.hidden) buildEventButtons();
     render();
   });
-  slider.addEventListener("input", () => setOverride(sfTodayAt(Number(slider.value))));
-  document.getElementById("dbgLive").addEventListener("click", () => setOverride(null));
+  // ---------- Play the whole day as a time-lapse; loops until paused ----------
+  const DAY_PLAYBACK_SECONDS = 6;
+  const playBtn = document.getElementById("dbgPlay");
+  let playing = false, playMinutes = 0, lastFrame = 0;
+
+  function playFrame(now) {
+    if (!playing) return;
+    playMinutes = (playMinutes + (now - lastFrame) / 1000 * (1440 / DAY_PLAYBACK_SECONDS)) % 1440;
+    lastFrame = now;
+    setOverride(sfTodayAt(playMinutes));
+    requestAnimationFrame(playFrame);
+  }
+
+  function setPlaying(on) {
+    if (on === playing) return;
+    playing = on;
+    playBtn.textContent = on ? "❚❚ Pause" : "▶ Play day";
+    playBtn.setAttribute("aria-pressed", String(on));
+    if (on) {
+      // Start from wherever the slider is; from the very end, start over at midnight
+      playMinutes = skyState.override ? sfMinutesOfDay(skyState.override) : Number(slider.value);
+      if (playMinutes >= 1439) playMinutes = 0;
+      lastFrame = performance.now();
+      requestAnimationFrame(playFrame);
+    }
+  }
+
+  playBtn.addEventListener("click", () => setPlaying(!playing));
+  // Any manual choice of time stops the playback
+  slider.addEventListener("input", () => { setPlaying(false); setOverride(sfTodayAt(Number(slider.value))); });
+  document.getElementById("dbgLive").addEventListener("click", () => { setPlaying(false); setOverride(null); });
   document.getElementById("dbgEvents").addEventListener("click", e => {
     const btn = e.target.closest("button[data-time]");
-    if (btn) setOverride(new Date(Number(btn.dataset.time)));
+    if (btn) { setPlaying(false); setOverride(new Date(Number(btn.dataset.time))); }
   });
 
   render();

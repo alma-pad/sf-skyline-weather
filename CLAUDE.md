@@ -31,4 +31,4 @@ The requirements live in a Google Sheet PRD (link in `README.md`). Refer to requ
 
 # SF Sky Dashboard
 - Requirements and priorities: @docs/sf-sky-requirements.csv
-- Sky gradient approach (sun altitude keyframes, OKLCH blending, cloud modifiers): @docs/sky-gradient.md
+- Sky gradient approach (sun altitude keyframes, OKLab blending, cloud modifiers): @docs/sky-gradient.md
