@@ -20,7 +20,7 @@ A live, illustrated San Francisco skyline. The sky, clouds and light follow real
 
 Illustrations are drawn in Procreate and exported as transparent PNGs into `assets/`.
 
-- `assets/skyline_rough_sketch.png`: first rough skyline sketch (2732×2048, skyline along the bottom).
+- `assets/skyline_sketch.png`: skyline sketch (2732×2048, skyline along the bottom).
 
 ## Running it
 

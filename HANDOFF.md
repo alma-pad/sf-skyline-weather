@@ -19,7 +19,7 @@ _Last updated: 2026-11-25._
 | `U1` | Current time and date on the dashboard, in `America/Los_Angeles` | `index.html` |
 
 The dashboard (`index.html`) also has:
-- A full-viewport scene with the rough skyline sketch (`assets/skyline_rough_sketch.png`) anchored to the bottom, so the skyline is never cropped.
+- A full-viewport scene with the skyline sketch (`assets/skyline_sketch.png`) anchored to the bottom, so the skyline is never cropped.
 - A **placeholder sky**: a random blue gradient on each load, set through the CSS variables `--sky-top` and `--sky-horizon`. Replace it with the sun-driven gradient (`S1`).
 - A footer "drawer" (25% of the viewport) revealed by scrolling down with scroll snap. It still says "Footer text".
 - `nav.css`: a shared Dashboard / All stats toggle used by both pages.

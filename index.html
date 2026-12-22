@@ -39,17 +39,21 @@
       padding: 22vh 16px 24px; text-align: center;
       /* White text over the sky, as in the Figma sketches */
       color: #fff;
-      /* Sketch fills the scene; anchored to the bottom so the skyline is never cropped.
-         The script below replaces these layers with the sky for the sun's position (PRD S1):
-         the skyline, each keyframe's light and glow layers, then the base gradient. The single
-         size/position/repeat values apply to every layer; gradients simply fill the scene. */
-      background-image:
-        url("assets/skyline_rough_sketch.png"),
-        linear-gradient(to bottom, #71a9dc, #afceeb 50%, #deeaf6);
+      /* The sky: the script below replaces this with the sky for the sun's position (PRD S1),
+         each keyframe's light and glow layers over its base gradient. Gradients fill the scene. */
+      background-image: linear-gradient(to bottom, #71a9dc, #afceeb 50%, #deeaf6);
       background-size: cover;
-      background-position: center bottom;
       background-repeat: no-repeat;
+      /* Its own stacking context, so the layers below can sit between the sky and the text */
+      position: relative; isolation: isolate;
     }
+    /* Layers painted in this order: sky (the scene's background), moon, skyline, then the text */
+    .scene .layer { position: absolute; inset: 0; pointer-events: none; }
+    .scene .moon { z-index: -2; }
+    /* Sketch fills the scene; anchored to the bottom so the skyline is never cropped */
+    .scene .skyline { z-index: -1; background: url("assets/skyline_sketch.png") center bottom / cover no-repeat; }
+    /* Placeholder moon: a lit disc with the phase cut out, positioned by the script */
+    .moon svg { position: absolute; width: clamp(36px, 6vmin, 72px); height: auto; transform: translate(-50%, -50%); overflow: visible; }
     .time { font-size: clamp(3rem, 12vw, 7rem); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
     .date { font-size: clamp(1rem, 3vw, 1.5rem); color: rgba(255, 255, 255, 0.85); margin-top: 12px; }
 
@@ -86,7 +90,19 @@
       font-size: 0.85rem; display: grid; gap: 10px;
     }
     /* Outline the scene while previewing a time (drawn inside the edges, over the sky) */
-    .scene.previewing { box-shadow: inset 0 0 0 4px var(--preview); }
+    .scene.previewing::after { content: ""; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 4px var(--preview); }
+    /* "Preview · Stop" tab hanging from the top of the outline */
+    .preview-tab {
+      position: absolute; top: 0; left: 50%; transform: translateX(-50%); z-index: 1;
+      display: flex; align-items: baseline; gap: 12px;
+      padding: 3px 14px 5px; border-radius: 0 0 9px 9px;
+      background: var(--preview); color: #fff; font-size: 0.8rem; font-weight: 500; white-space: nowrap;
+    }
+    .preview-tab[hidden] { display: none; }
+    .preview-tab button {
+      font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
+      text-decoration: underline; text-underline-offset: 4px;
+    }
     .debug[hidden] { display: none; }
     .debug .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .debug .sim-time { font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -108,6 +124,23 @@
     .debug .events .when { color: #93a0b3; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .debug .events button.active { background: #2f6fdb; border-color: #2f6fdb; }
     .debug .events button.active .when { color: #e6ebf2; }
+    /* Tabs: Sky (sun events) and Moon */
+    .debug .tabs { display: flex; gap: 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.15); }
+    .debug .tabs button { border: 0; border-radius: 6px 6px 0 0; background: none; color: #93a0b3; padding: 4px 12px; }
+    .debug .tabs button[aria-selected="true"] { color: #e6ebf2; background: rgba(255, 255, 255, 0.1); }
+    .debug .pane { display: grid; gap: 8px; }
+    .debug .pane[hidden] { display: none; }
+    .debug .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: #93a0b3; }
+    .debug .facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-variant-numeric: tabular-nums; }
+    .debug .facts dt { color: #93a0b3; }
+    .debug .facts dd { margin: 0; }
+    .debug .events.single { grid-template-columns: 1fr; }
+    /* Moon force controls: checkbox, label, slider, value */
+    .debug .force { display: grid; grid-template-columns: auto 4.5em 1fr 5.5em; align-items: center; gap: 4px 8px; font-variant-numeric: tabular-nums; }
+    .debug .force label { color: #93a0b3; }
+    .debug .force input[type="checkbox"] { margin: 0; accent-color: var(--preview); }
+    .debug .force output { text-align: right; }
+    .debug .force .forced { color: var(--preview); }
   </style>
   <link rel="stylesheet" href="nav.css" />
 </head>
@@ -117,6 +150,14 @@
     <a href="stats.html">All stats</a>
   </nav>
   <main class="scene">
+    <div class="layer moon" id="moon" hidden>
+      <svg viewBox="-1 -1 2 2" aria-hidden="true">
+        <circle class="moon-dark" r="1" fill="#e8eef8" fill-opacity="0.12" />
+        <path class="moon-lit" fill="#f4f1e4" />
+      </svg>
+    </div>
+    <div class="layer skyline"></div>
+    <div class="preview-tab" id="previewTab" hidden>Preview <button id="previewStop">Stop</button></div>
     <div class="time" id="time">—</div>
     <div class="date" id="date">—</div>
   </main>
@@ -126,14 +167,45 @@
   </footer>
 
   <button class="debug-toggle" id="debugToggle" aria-expanded="false" aria-controls="debug">Debug</button>
-  <section class="debug" id="debug" hidden aria-label="Sky debug panel">
+  <section class="debug" id="debug" hidden aria-label="Sky and moon debug panel">
     <div class="row">
       <span class="sim-time" id="dbgTime">—</span>
       <span class="badge" id="dbgBadge">Live</span>
     </div>
     <input type="range" id="dbgSlider" min="0" max="1439" step="1" aria-label="Time of day" />
-    <div class="events" id="dbgEvents"></div>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tabSky" aria-selected="true" aria-controls="paneSky">Sky</button>
+      <button role="tab" id="tabMoon" aria-selected="false" aria-controls="paneMoon">Moon</button>
+    </div>
+    <div class="pane" id="paneSky" role="tabpanel" aria-labelledby="tabSky">
+      <div class="events" id="dbgEvents"></div>
+    </div>
+    <div class="pane" id="paneMoon" role="tabpanel" aria-labelledby="tabMoon" hidden>
+      <dl class="facts" id="dbgMoonPhase"></dl>
+      <div class="force" id="dbgMoonForce">
+        <input type="checkbox" id="forceFraction" data-force="fraction" aria-label="Force % lit" />
+        <label for="forceFraction">Lit</label>
+        <input type="range" data-force="fraction" min="0" max="100" step="1" aria-label="% lit" />
+        <output data-force="fraction"></output>
+        <input type="checkbox" id="forceAltitude" data-force="altitude" aria-label="Force altitude" />
+        <label for="forceAltitude">Altitude</label>
+        <input type="range" data-force="altitude" min="-90" max="90" step="0.5" aria-label="Altitude in degrees" />
+        <output data-force="altitude"></output>
+        <input type="checkbox" id="forceAzimuth" data-force="azimuth" aria-label="Force direction" />
+        <label for="forceAzimuth">Direction</label>
+        <input type="range" data-force="azimuth" min="-180" max="180" step="1" aria-label="Direction: east on the left, west on the right" />
+        <output data-force="azimuth"></output>
+      </div>
+      <dl class="facts" id="dbgMoonVisible"></dl>
+      <div class="buttons"><button id="dbgMoonReal">Use the real moon</button></div>
+      <div class="label">This day</div>
+      <div class="events" id="dbgMoonEvents"></div>
+      <div class="label">Nearest phases · at the moon's highest point</div>
+      <div class="events single" id="dbgMoonPhases"></div>
+    </div>
     <div class="buttons">
+      <button id="dbgPrevDay">‹ Day</button>
+      <button id="dbgNextDay">Day ›</button>
       <button id="dbgPlay" aria-pressed="false">▶ Play day</button>
       <button id="dbgLive">Back to live</button>
     </div>
@@ -322,45 +394,121 @@
     const local = new Date(date.getTime() + tzOffsetMs(date));
     return local.getUTCHours() * 60 + local.getUTCMinutes();
   }
-  // The instant that is `minutes` (can be fractional) after midnight today, San Francisco time
-  function sfTodayAt(minutes) {
-    const now = new Date();
-    const local = new Date(now.getTime() + tzOffsetMs(now));
+  // The instant that is `minutes` (can be fractional) after midnight, San Francisco time, on the
+  // SF calendar day of `date`
+  function sfDayAt(date, minutes) {
+    const local = new Date(date.getTime() + tzOffsetMs(date));
     const guess = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) + minutes * 60000;
     return new Date(guess - tzOffsetMs(new Date(guess)));
   }
+  const sfDayKey = date => sfDayAt(date, 0).getTime();
+  const fmtShortDate = d => d.toLocaleDateString("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric" });
   const fmtTime = d => d.toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
 
   // ---------- Sky state: the single object every visual reads from ----------
   // `override` is set by the debug panel; null means follow the real clock.
   // sunAzimuth is degrees from south, positive toward the west (SunCalc's convention).
-  const skyState = { override: null, time: new Date(), sunAltitude: 0, sunAzimuth: 0 };
+  // moonFraction is the lit share of the disc (0 new – 1 full); moonLimbAngle is the direction
+  // of the lit edge on screen, in degrees counterclockwise from straight up.
+  const skyState = {
+    override: null, time: new Date(), sunAltitude: 0, sunAzimuth: 0,
+    moonAltitude: 0, moonAzimuth: 0, moonFraction: 0, moonPhase: 0, moonLimbAngle: 0,
+    // Debug panel can force any of these moon values; null means use the real one
+    moonForce: { fraction: null, altitude: null, azimuth: null }
+  };
+  const moonForced = () => Object.values(skyState.moonForce).some(v => v !== null);
 
   function updateSkyState() {
     skyState.time = skyState.override ?? new Date();
     const pos = SunCalc.getPosition(skyState.time, LAT, LON);
     skyState.sunAltitude = pos.altitude * DEG;
     skyState.sunAzimuth = pos.azimuth * DEG;
+    const moon = SunCalc.getMoonPosition(skyState.time, LAT, LON);
+    const illum = SunCalc.getMoonIllumination(skyState.time);
+    skyState.moonAltitude = moon.altitude * DEG;
+    skyState.moonAzimuth = moon.azimuth * DEG;
+    skyState.moonFraction = illum.fraction;
+    skyState.moonPhase = illum.phase;
+    // SunCalc: the lit limb's angle eastward from the north point, minus the parallactic angle,
+    // gives its angle from straight up as seen from SF (east is to the left, so counterclockwise)
+    skyState.moonLimbAngle = (illum.angle - moon.parallacticAngle) * DEG;
+    const force = skyState.moonForce;
+    if (force.fraction !== null) skyState.moonFraction = force.fraction;
+    if (force.altitude !== null) skyState.moonAltitude = force.altitude;
+    if (force.azimuth !== null) skyState.moonAzimuth = force.azimuth;
   }
 
   // ---------- Render ----------
   const scene = document.querySelector(".scene");
-  const SKYLINE_ART = 'url("assets/skyline_rough_sketch.png")';
+
+  // ---------- Moon (placeholder) ----------
+  // The scene shows 180° of sky facing south: due east (azimuth −90°) at the left edge, due west
+  // (+90°) at the right (PRD S4). Altitude 0° sits on the skyline and 90° near the top.
+  const SKY_VIEW = { halfWidth: 90, horizonY: 88, zenithY: 8 };   // degrees; % of the scene height
+  const moonEl = document.getElementById("moon");
+  const moonLit = moonEl.querySelector(".moon-lit");
+
+  // Screen position (% of the scene) for an altitude and azimuth in degrees
+  function skyToScreen(alt, az) {
+    return {
+      x: 50 + az / SKY_VIEW.halfWidth * 50,
+      y: SKY_VIEW.horizonY - Math.min(alt, 90) / 90 * (SKY_VIEW.horizonY - SKY_VIEW.zenithY)
+    };
+  }
+
+  // The lit part of a unit disc with its lit edge facing right: the right half of the disc, closed
+  // by the terminator, a half-ellipse that bulges right for a crescent and left for a gibbous moon.
+  function moonLitPath(fraction) {
+    const k = Math.abs(1 - 2 * fraction).toFixed(4);
+    return `M 0 -1 A 1 1 0 0 1 0 1 A ${k} 1 0 0 ${fraction > 0.5 ? 1 : 0} 0 -1 Z`;
+  }
+
+  // Why the moon is not drawn, or null when it is: it must be above the horizon, within the 180°
+  // view, and not a (nearly) new moon
+  function moonHiddenReason() {
+    const { moonAltitude: alt, moonAzimuth: az, moonFraction: f } = skyState;
+    if (alt <= 0) return "Below the horizon";
+    if (Math.abs(az) > SKY_VIEW.halfWidth) return `Behind the viewer (north of due ${az < 0 ? "east" : "west"})`;
+    if (f <= 0.02) return "Too thin to see (new moon)";
+    return null;
+  }
+
+  function renderMoon() {
+    const { moonAltitude: alt, moonAzimuth: az, moonFraction: f } = skyState;
+    const visible = moonHiddenReason() === null;
+    moonEl.hidden = !visible;
+    if (!visible) return;
+    const { x, y } = skyToScreen(alt, az);
+    const svg = moonEl.firstElementChild;
+    svg.style.left = `${x}%`;
+    svg.style.top = `${y}%`;
+    // Paler in daylight: full strength once the sun is 6° down, 55% once it is 10° up
+    const day = Math.min(1, Math.max(0, (skyState.sunAltitude + 6) / 16));
+    svg.style.opacity = (1 - 0.45 * day).toFixed(3);
+    // Turn the lit edge from "right" to the direction it really faces (SVG rotates clockwise)
+    const chi = skyState.moonLimbAngle / DEG;
+    const turn = Math.atan2(-Math.cos(chi), -Math.sin(chi)) * DEG;
+    moonLit.setAttribute("d", moonLitPath(f));
+    moonLit.setAttribute("transform", `rotate(${turn.toFixed(2)})`);
+  }
 
   function render() {
     updateSkyState();
     const t = skyState.time;
     const blend = skyBlend(skyState.sunAltitude, skyState.sunAzimuth < 0);
     const gradient = skyGradient(blend);
-    // Layers top to bottom: skyline art, the keyframes' overlay layers, then the base gradient
-    const layers = [{ css: SKYLINE_ART, blend: "normal" }, ...skyLayers(blend), { css: gradient, blend: "normal" }];
+    // Layers top to bottom: the keyframes' overlay layers, then the base gradient
+    const layers = [...skyLayers(blend), { css: gradient, blend: "normal" }];
     scene.style.backgroundImage = layers.map(l => l.css).join(", ");
     scene.style.backgroundBlendMode = layers.map(l => l.blend).join(", ");
+    renderMoon();
     document.getElementById("time").textContent = fmtTime(t);
     document.getElementById("date").textContent =
       t.toLocaleDateString("en-US", { timeZone: TZ, weekday: "long", month: "long", day: "numeric", year: "numeric" });
     // Orange outline while the scene shows a previewed time instead of the real clock
-    scene.classList.toggle("previewing", skyState.override !== null);
+    const previewing = skyState.override !== null || moonForced();
+    scene.classList.toggle("previewing", previewing);
+    document.getElementById("previewTab").hidden = !previewing;
     renderDebug();
   }
 
@@ -369,18 +517,156 @@
   const toggle = document.getElementById("debugToggle");
   const slider = document.getElementById("dbgSlider");
 
+  let builtForDay = null;   // SF day the event buttons were built for
+
   function renderDebug() {
     if (panel.hidden) return;
     const live = skyState.override === null;
-    document.getElementById("dbgTime").textContent = fmtTime(skyState.time);
+    // Rebuild the day's event buttons when the shown day changes (previewing another date, or midnight)
+    if (sfDayKey(skyState.time) !== builtForDay) buildEventButtons();
+    const otherDay = sfDayKey(skyState.time) !== sfDayKey(new Date());
+    document.getElementById("dbgTime").textContent =
+      fmtTime(skyState.time) + (otherDay ? ` · ${fmtShortDate(skyState.time)}` : "");
     const badge = document.getElementById("dbgBadge");
-    badge.textContent = live ? "Live" : "Preview";
-    badge.classList.toggle("preview", !live);
+    const preview = !live || moonForced();
+    badge.textContent = preview ? "Preview" : "Live";
+    badge.classList.toggle("preview", preview);
     if (live) slider.value = sfMinutesOfDay(skyState.time);
     // Highlight the event button the preview is sitting on
     const shown = live ? null : String(skyState.time.getTime());
-    panel.querySelectorAll("#dbgEvents button").forEach(b => b.classList.toggle("active", b.dataset.time === shown));
+    panel.querySelectorAll(".events button").forEach(b => b.classList.toggle("active", b.dataset.time === shown));
+    if (!document.getElementById("paneMoon").hidden) renderMoonFacts();
   }
+
+  // ---------- Moon tab ----------
+  // Phase name from the lit fraction and whether the moon is waxing (growing toward full)
+  function moonPhaseName(f, waxing) {
+    if (f < 0.02) return "New moon";
+    if (f > 0.98) return "Full moon";
+    if (Math.abs(f - 0.5) < 0.03) return waxing ? "First quarter" : "Last quarter";
+    return `${waxing ? "Waxing" : "Waning"} ${f < 0.5 ? "crescent" : "gibbous"}`;
+  }
+  const compass = deg => ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(deg / 45) % 8];
+
+  // Each forceable moon value: its sky state field, slider scale, and how to show it
+  const MOON_FORCE = {
+    fraction: { field: "moonFraction", toSlider: v => v * 100, fromSlider: v => v / 100, fmt: v => `${Math.round(v * 100)}%` },
+    altitude: { field: "moonAltitude", toSlider: v => v, fromSlider: v => v, fmt: v => `${v.toFixed(1)}°` },
+    // Azimuth is from south (east negative), shown as a compass bearing (0° north, 90° east)
+    azimuth: { field: "moonAzimuth", toSlider: v => v, fromSlider: v => v,
+      fmt: v => { const b = (v + 540) % 360; return `${compass(b)} ${b.toFixed(0)}°`; } }
+  };
+  const forceEl = (kind, key) => document.querySelector(`#dbgMoonForce ${kind}[data-force="${key}"]`);
+
+  function renderMoonFacts() {
+    const waxing = skyState.moonPhase < 0.5;   // the lit side always follows the real moon
+    document.getElementById("dbgMoonPhase").innerHTML =
+      `<dt>Phase</dt><dd>${moonPhaseName(skyState.moonFraction, waxing)}</dd>`;
+    for (const [key, def] of Object.entries(MOON_FORCE)) {
+      const forced = skyState.moonForce[key] !== null, value = skyState[def.field];
+      forceEl('input[type="checkbox"]', key).checked = forced;
+      const range = forceEl('input[type="range"]', key);
+      if (document.activeElement !== range) range.value = def.toSlider(value);
+      const out = forceEl("output", key);
+      out.textContent = def.fmt(value);
+      out.classList.toggle("forced", forced);
+    }
+    const reason = moonHiddenReason();
+    document.getElementById("dbgMoonVisible").innerHTML =
+      `<dt>On screen</dt><dd>${reason ? `No: ${reason.toLowerCase()}` : "Yes"}</dd>`;
+  }
+
+  // Moving a slider forces that value; unticking its box goes back to the real one
+  for (const [key, def] of Object.entries(MOON_FORCE)) {
+    forceEl('input[type="range"]', key).addEventListener("input", e => {
+      skyState.moonForce[key] = def.fromSlider(Number(e.target.value));
+      render();
+    });
+    forceEl('input[type="checkbox"]', key).addEventListener("change", e => {
+      skyState.moonForce[key] = e.target.checked ? def.fromSlider(Number(forceEl('input[type="range"]', key).value)) : null;
+      render();
+    });
+  }
+  const clearMoonForce = () => { for (const key in skyState.moonForce) skyState.moonForce[key] = null; };
+  document.getElementById("dbgMoonReal").addEventListener("click", () => { clearMoonForce(); render(); });
+
+  // Moonrise, moonset and highest point during one SF day, found by stepping through it
+  // (SunCalc's getMoonTimes works in the browser's time zone, not SF's)
+  function moonDay(date) {
+    const start = sfDayAt(date, 0).getTime(), end = sfDayAt(date, 1440).getTime(), step = 5 * 60000;
+    const altAt = t => SunCalc.getMoonPosition(new Date(t), LAT, LON).altitude * DEG;
+    let rise = null, set = null, high = null, highAlt = 0, prev = altAt(start);
+    for (let t = start + step; t <= end; t += step) {
+      const a = altAt(t);
+      const cross = t - step + step * prev / (prev - a);   // where the altitude passes 0°
+      if (prev <= 0 && a > 0) rise = new Date(cross);
+      if (prev > 0 && a <= 0) set = new Date(cross);
+      if (a > highAlt) { highAlt = a; high = new Date(t); }
+      prev = a;
+    }
+    // A highest point at the very start or end of the day is the tail of the previous or next
+    // day's, not a real peak
+    if (high && (high.getTime() <= start + step || high.getTime() >= end)) high = null;
+    return { rise, set, high };
+  }
+
+  // The moon's highest point within 13 hours of `date` (it peaks about every 24.8 hours)
+  function moonPeakNear(date) {
+    let best = date, bestAlt = -Infinity;
+    for (let t = date.getTime() - 13 * 3600000; t <= date.getTime() + 13 * 3600000; t += 5 * 60000) {
+      const a = SunCalc.getMoonPosition(new Date(t), LAT, LON).altitude;
+      if (a > bestAlt) { bestAlt = a; best = new Date(t); }
+    }
+    return best;
+  }
+
+  // The nearest new, first quarter, full and last quarter moons to `date` (within about ±16 days)
+  function nearestPhases(date) {
+    const targets = [[0, "New moon"], [0.25, "First quarter"], [0.5, "Full moon"], [0.75, "Last quarter"]];
+    const best = targets.map(() => null), step = 3600000, t0 = date.getTime();
+    let prevT = t0 - 16 * 86400000, prevP = SunCalc.getMoonIllumination(new Date(prevT)).phase;
+    for (let t = prevT + step; t <= t0 + 16 * 86400000; t += step) {
+      let p = SunCalc.getMoonIllumination(new Date(t)).phase;
+      const p1 = p < prevP ? p + 1 : p;   // phase wraps from 1 back to 0 at new moon
+      targets.forEach(([target], i) => {
+        const goal = target === 0 ? 1 : target;
+        if (prevP < goal && p1 >= goal) {
+          const at = prevT + step * (goal - prevP) / (p1 - prevP);
+          if (!best[i] || Math.abs(at - t0) < Math.abs(best[i] - t0)) best[i] = at;
+        }
+      });
+      prevT = t; prevP = p;
+    }
+    return targets.map(([, label], i) => best[i] && { label, at: new Date(best[i]) }).filter(Boolean).sort((x, y) => x.at - y.at);
+  }
+
+  const eventButton = (label, d, when = fmtTime(d)) =>
+    `<button data-time="${d.getTime()}"><span>${label}</span><span class="when">${when}</span></button>`;
+
+  function buildMoonButtons() {
+    const { rise, set, high } = moonDay(skyState.time);
+    const today = [["Moonrise", rise], ["Highest point", high], ["Moonset", set]].filter(([, d]) => d).sort((a, b) => a[1] - b[1]);
+    document.getElementById("dbgMoonEvents").innerHTML = today.length
+      ? today.map(([label, d]) => eventButton(label, d)).join("")
+      : `<span class="when">No moonrise or moonset this day</span>`;
+    // Each phase button jumps to the moon's highest point nearest that phase, the best time to see it
+    const fmtDay = d => d.toLocaleDateString("en-US", { timeZone: TZ, month: "short", day: "numeric" });
+    document.getElementById("dbgMoonPhases").innerHTML = nearestPhases(skyState.time).map(({ label, at }) => {
+      const show = moonPeakNear(at);
+      return eventButton(label, show, `${fmtDay(show)} · ${fmtTime(show)}`);
+    }).join("");
+  }
+
+  // Tabs
+  function selectTab(name) {
+    for (const tab of ["Sky", "Moon"]) {
+      document.getElementById(`tab${tab}`).setAttribute("aria-selected", String(tab === name));
+      document.getElementById(`pane${tab}`).hidden = tab !== name;
+    }
+    renderDebug();
+  }
+  document.getElementById("tabSky").addEventListener("click", () => selectTab("Sky"));
+  document.getElementById("tabMoon").addEventListener("click", () => selectTab("Moon"));
 
   function setOverride(date) {
     skyState.override = date;
@@ -403,20 +689,22 @@
     ["night",         "Astronomical dusk"]    // −18°
   ];
 
-  // Build the event buttons for today; called when the panel opens
+  // Build the sun and moon event buttons for the day being shown
   function buildEventButtons() {
-    const times = SunCalc.getTimes(sfTodayAt(720), LAT, LON);
-    const events = [["Midnight", sfTodayAt(0)], ...SUN_EVENTS.map(([key, label]) => [label, times[key]])]
+    const day = skyState.time;
+    builtForDay = sfDayKey(day);
+    const times = SunCalc.getTimes(sfDayAt(day, 720), LAT, LON);
+    const events = [["Midnight", sfDayAt(day, 0)], ...SUN_EVENTS.map(([key, label]) => [label, times[key]])]
       .filter(([, d]) => d && !isNaN(d));
-    document.getElementById("dbgEvents").innerHTML = events.map(([label, d]) =>
-      `<button data-time="${d.getTime()}"><span>${label}</span><span class="when">${fmtTime(d)}</span></button>`).join("");
+    document.getElementById("dbgEvents").innerHTML = events.map(([label, d]) => eventButton(label, d)).join("");
+    buildMoonButtons();
   }
 
   toggle.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
     if (panel.hidden) setPlaying(false);
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) buildEventButtons();
+    if (!panel.hidden) builtForDay = null;   // rebuild the event buttons on open
     render();
   });
   // ---------- Play the whole day as a time-lapse; loops until paused ----------
@@ -428,7 +716,7 @@
     if (!playing) return;
     playMinutes = (playMinutes + (now - lastFrame) / 1000 * (1440 / DAY_PLAYBACK_SECONDS)) % 1440;
     lastFrame = now;
-    setOverride(sfTodayAt(playMinutes));
+    setOverride(sfDayAt(skyState.time, playMinutes));
     requestAnimationFrame(playFrame);
   }
 
@@ -448,10 +736,18 @@
 
   playBtn.addEventListener("click", () => setPlaying(!playing));
   // Any manual choice of time stops the playback
-  slider.addEventListener("input", () => { setPlaying(false); setOverride(sfTodayAt(Number(slider.value))); });
-  document.getElementById("dbgLive").addEventListener("click", () => { setPlaying(false); setOverride(null); });
-  document.getElementById("dbgEvents").addEventListener("click", e => {
-    const btn = e.target.closest("button[data-time]");
+  slider.addEventListener("input", () => { setPlaying(false); setOverride(sfDayAt(skyState.time, Number(slider.value))); });
+  // Back to the real clock and the real moon: the panel's "Back to live" and the preview tab's "Stop"
+  const goLive = () => { setPlaying(false); clearMoonForce(); setOverride(null); };
+  document.getElementById("dbgLive").addEventListener("click", goLive);
+  document.getElementById("previewStop").addEventListener("click", goLive);
+  // Same time of day, one day earlier or later
+  const stepDay = days => { setPlaying(false); setOverride(new Date(skyState.time.getTime() + days * 86400000)); };
+  document.getElementById("dbgPrevDay").addEventListener("click", () => stepDay(-1));
+  document.getElementById("dbgNextDay").addEventListener("click", () => stepDay(1));
+  // Event buttons on either tab jump to their time
+  panel.addEventListener("click", e => {
+    const btn = e.target.closest(".events button[data-time]");
     if (btn) { setPlaying(false); setOverride(new Date(Number(btn.dataset.time))); }
   });
 
