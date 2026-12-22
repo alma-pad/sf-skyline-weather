@@ -445,6 +445,10 @@
   // The scene shows 180° of sky facing south: due east (azimuth −90°) at the left edge, due west
   // (+90°) at the right (PRD S4). Altitude 0° sits on the skyline and 90° near the top.
   const SKY_VIEW = { halfWidth: 90, horizonY: 88, zenithY: 8 };   // degrees; % of the scene height
+  // In winter the moon can enter or leave the view at the side edges while high in the sky, so it
+  // fades in over the last EDGE_FADE degrees before an edge instead of popping in
+  const EDGE_FADE = 12;
+  const moonEdgeFade = az => Math.min(1, Math.max(0, (SKY_VIEW.halfWidth - Math.abs(az)) / EDGE_FADE));
   const moonEl = document.getElementById("moon");
   const moonLit = moonEl.querySelector(".moon-lit");
 
@@ -484,7 +488,7 @@
     svg.style.top = `${y}%`;
     // Paler in daylight: full strength once the sun is 6° down, 55% once it is 10° up
     const day = Math.min(1, Math.max(0, (skyState.sunAltitude + 6) / 16));
-    svg.style.opacity = (1 - 0.45 * day).toFixed(3);
+    svg.style.opacity = ((1 - 0.45 * day) * moonEdgeFade(az)).toFixed(3);
     // Turn the lit edge from "right" to the direction it really faces (SVG rotates clockwise)
     const chi = skyState.moonLimbAngle / DEG;
     const turn = Math.atan2(-Math.cos(chi), -Math.sin(chi)) * DEG;
@@ -573,7 +577,8 @@
     }
     const reason = moonHiddenReason();
     document.getElementById("dbgMoonVisible").innerHTML =
-      `<dt>On screen</dt><dd>${reason ? `No: ${reason.toLowerCase()}` : "Yes"}</dd>`;
+      `<dt>On screen</dt><dd>${reason ? `No: ${reason.toLowerCase()}`
+        : moonEdgeFade(skyState.moonAzimuth) < 1 ? `Yes, fading at the edge (${Math.round(moonEdgeFade(skyState.moonAzimuth) * 100)}%)` : "Yes"}</dd>`;
   }
 
   // Moving a slider forces that value; unticking its box goes back to the real one
